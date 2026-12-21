@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+env:
+  COMPILE_SDK_VERSION: "35"
+  BUILD_TOOLS_VERSION: "35.0.0"
+  GRADLE_VERSION: "8.9"
+  JAVA_VERSION: "17"
+
 jobs:
   build:
     name: Build Debug APK, Release APK & Release AAB
@@ -22,27 +28,42 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK (API 35 & Build Tools 35.0.0)
         uses: android-actions/setup-android@v3
         with:
-        sdk-version: "34"
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - name: Verify Android SDK licenses and packages
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install "platform-tools" "platforms;android-${COMPILE_SDK_VERSION}" "build-tools;${BUILD_TOOLS_VERSION}"
+          echo "Installed SDK platforms:"
+          ls -la "$ANDROID_HOME/platforms" || true
+          echo "Installed Build Tools:"
+          ls -la "$ANDROID_HOME/build-tools" || true
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: ${{ env.GRADLE_VERSION }}
 
       - name: Ensure Gradle wrapper is initialized
         run: |
           if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            echo "gradle-wrapper.jar not found; generating wrapper for Gradle 8.9..."
-            gradle wrapper --gradle-version 8.9
+            echo "gradle-wrapper.jar not found; generating wrapper for Gradle ${GRADLE_VERSION}..."
+            gradle wrapper --gradle-version "${GRADLE_VERSION}"
           fi
           chmod +x gradlew
+          ./gradlew --version --no-daemon
 
-      - name: Validate project & check signing secrets
+      - name: Ensure Room schema directory exists
+        run: mkdir -p app/schemas
+
+      - name: Check release signing secrets
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -50,7 +71,6 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "Checking NetPulse release signing secrets..."
           MISSING=""
           [ -z "$KEYSTORE_BASE64" ] && MISSING="$MISSING KEYSTORE_BASE64"
           [ -z "$KEYSTORE_PASSWORD" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
@@ -59,7 +79,7 @@ jobs:
 
           if [ -z "$MISSING" ]; then
             echo "has_signing=true" >> "$GITHUB_OUTPUT"
-            echo "All release signing secrets are configured."
+            echo "All four release signing secrets are configured."
           else
             echo "has_signing=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Missing GitHub Secrets:$MISSING. Debug APK will build normally. Signed Release APK and Play-Store-ready AAB require all four secrets."
@@ -79,7 +99,7 @@ jobs:
           echo "NETPULSE_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Build Signed Release APK
         if: steps.signing.outputs.has_signing == 'true'
@@ -87,7 +107,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Build Signed Release AAB (Google Play)
         if: steps.signing.outputs.has_signing == 'true'
@@ -95,15 +115,15 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew bundleRelease --no-daemon
+        run: ./gradlew bundleRelease --no-daemon --stacktrace
 
-      - name: Verify unsigned release build warning when secrets missing
+      - name: Report missing release signing secrets
         if: steps.signing.outputs.has_signing != 'true'
         run: |
           echo "================================================================"
           echo "RELEASE SIGNING NOT CONFIGURED"
-          echo "Signed Release APK and Play-Store-ready AAB were NOT generated."
-          echo "To produce signed builds, add these repository secrets:"
+          echo "Signed Release APK and Play-Store-ready AAB were skipped."
+          echo "Add these 4 repository secrets under Settings -> Secrets -> Actions:"
           echo "  - KEYSTORE_BASE64"
           echo "  - KEYSTORE_PASSWORD"
           echo "  - KEY_ALIAS"
