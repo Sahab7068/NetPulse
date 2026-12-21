@@ -26,7 +26,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        sdk version: 34
+        with:
+        sdk-version: "34"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
